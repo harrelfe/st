@@ -1,6 +1,6 @@
 # fharrell.com (Statistical Thinking): DOI / Rogue Scholar workflow
 
-**Status (2026-10-30).** 77 posts have permanent DOIs (prefix 10.59350). The blog is on the production Rogue Scholar site (<https://rogue-scholar.org/communities/fharrell>), the DOIs are registered and active, and each resolves to `https://www.fharrell.com/post/<slug>/`. The deployed site was verified with `check-live.sh` (ALL OK). New posts are registered automatically from the feed. Martin Fenner (martin@front-matter.de) is making Frank the owner of the Rogue Scholar community, which allows changing community settings such as the logo.
+**Status (2026-11-13).** 77 posts have permanent DOIs (prefix 10.59350). The blog is on the production Rogue Scholar site (<https://rogue-scholar.org/communities/fharrell>), the DOIs are registered and active, and each resolves to `https://www.fharrell.com/post/<slug>/`. The deployed site was verified with `check-live.sh` (ALL OK). New posts are registered automatically from the feed. Martin Fenner (martin@front-matter.de) is making Frank the owner of the Rogue Scholar community, which allows changing community settings such as the logo.
 
 **Pending:** ask Martin to refresh the 77 existing records after the feed changes described below, then re-test the ecdf DOI in Zotero.
 
@@ -16,7 +16,7 @@ Project root: `~/i/R/blog/q` (all commands below run from there).
 - Keep `draft: true` in the article until it is really ready to publish. `_quarto.yml` has `draft-mode: unlinked`, so drafts are rendered into the site but are not linked anywhere; only someone who knows the slug can find them.
 - Give the post a **full `author:` list** (there is no shared default) and a **`description:`** (see section 4).
 - To preview: open `_site/index.html`, or change the URL to `_site/post/<slug>/index.html`.
-- `post/_metadata.yml` has `freeze: true`, so changes to non-R text do not re-run R code when the whole project is rendered.
+- `post/_metadata.yml` has `freeze: true`. Once a post has been rendered, a **whole-project render does not re-run its R code and does not pick up later edits to its `.qmd`** (it reuses the saved copy in `_freeze/`). To apply an edit to a post that has R code, render that one file (see 1.5). A post with no R code has nothing frozen, so any render picks up its edits.
 
 ### 1.2 Publish: generate the permanent DOI
 
@@ -28,8 +28,7 @@ When the post is ready, change `draft: true` to `draft: false`, then:
 4. `wc -l dois.tsv` (should be one more than in step 1)
 5. `Rscript sync-doi-metadata.R` (dry run)
 6. `Rscript sync-doi-metadata.R --write` (creates or updates `post/<slug>/_metadata.yml` with `doi: "..."`)
-7. **Render the whole project from the blog root:** `quarto render`. Check the summary line printed by `set-doi-guid.R`, for example `removed 77 cite box(es); added 76 abstract(s); dropped 29 non-post item(s); replaced 77 post guid(s)` (the numbers grow as posts are added). A full render stops with an error if any post in the feed has no DOI.
-   - Rendering only the post (`cd post/<slug>; quarto render index.qmd`) is fine for previewing, but it re-runs the R code and does not fully process the feed, so it is not enough before publishing.
+7. **Render the whole project from the blog root:** `quarto render`. Check the summary line printed by `set-doi-guid.R`, for example `removed 77 cite box(es); added 76 abstract(s); dropped 29 non-post item(s); replaced 77 post guid(s)` (the numbers grow as posts are added). A full render stops with an error if any post in the feed has no DOI, which is why it is the safer render for publishing. A brand-new post has nothing frozen yet, so this render runs its R code once.
 8. `./doi-backup` (copies `dois.tsv` to `~/i/Backups/dois-YYYY-MM-DD.tsv`)
 9. `git add dois.tsv && git commit -m "add DOI" && gpush`. Also commit the new post folder, including `post/<slug>/_metadata.yml`, either in the same commit or in another.
 10. Deploy as usual.
@@ -49,7 +48,18 @@ The first two counts should be equal (the number of posts). The last two should 
 ### 1.4 After the post is published
 
 - New posts are registered by Rogue Scholar automatically from the feed.
-- If a published post is **updated** and needs re-archiving, send Martin a short message. The feed carries no updated date, so he cannot detect the change himself. The same applies to corrections of registered metadata.
+- If a published post is **updated** and needs re-archiving, send Martin a short message. The feed carries no updated date, so he cannot detect the change himself. The same applies to corrections of registered metadata. A one-word typo fix is usually not worth a message; a content correction is.
+
+### 1.5 Fixing a typo (or other edit) in an already published post
+
+The DOI, the slug and the URL do not change, so there is nothing to do with `dois.tsv`. From the blog root:
+
+1. Edit `post/<slug>/index.qmd`.
+2. Render just that article: `quarto render post/<slug>/index.qmd`. This is required for a post with R code, because `freeze: true` makes a whole-project render ignore the edit. It also regenerates the listing pages and `index.xml`, and `set-doi-guid.R` runs afterwards. Check its summary line (still `replaced 77 post guid(s)`, or the current count). A single-file render only warns about a missing DOI, so the post must already have its DOI, which a published post does.
+3. **The render re-runs the post's R code**, so check that nothing but the text changed: `git status` and `git diff --stat`. Random numbers, package updates or dates in the code can change figures or printed results. Look at the post's `index_files/` images and `_freeze` files. If outputs changed unexpectedly, decide whether that is acceptable; a post that uses random numbers should set a seed.
+4. Commit and push; deploy as usual.
+5. Confirm the fix is live: `curl -s https://www.fharrell.com/post/<slug>/ | grep -c 'the corrected phrase'`. (`zsh check-live.sh` also works but checks all posts.)
+6. Tell Martin only if the change matters for the archived copy (1.4).
 
 ---
 
@@ -107,7 +117,7 @@ A full render stops with exit 1 if any post has no DOI. The script is idempotent
 - **Never rename a slug.** A DOI, once generated for a slug, never changes.
 - **`dois.tsv` is append-only** (columns: slug, doi, created_utc, title). The pre-commit hook enforces it. Back it up after every addition.
 - **The canonical host is `www.fharrell.com`.**
-- **Never re-run R code in posts** (`freeze: true`).
+- **Avoid re-running R code in published posts** (`freeze: true`). The only time it should run again is when you deliberately re-render one post to apply an edit (1.5); then check that its outputs did not change.
 - Posts are licensed **CC BY 4.0** (Rogue Scholar requires CC BY).
 - **Every post has its own complete `author:` list.** Quarto concatenates the `author:` list from `post/_metadata.yml` with the post's own list, which had added Frank Harrell to guest posts, so the shared default was removed.
   - Guest authors with a middle name or compound family name must be written `name: {given: Drew Griffin, family: Levy}`. Otherwise Quarto splits at the first space and puts "Griffin Levy" in the family name.
@@ -127,7 +137,7 @@ A full render stops with exit 1 if any post has no DOI. The script is idempotent
 ## 5. Gotchas
 
 - **macOS:** BSD `grep` has no `-P` and limits `\{n,m\}` repetition to 255. Interactive zsh does not treat `#` as a comment on the command line. Run scripts with `zsh`, not `sh` (`sh` lacks `< <(...)`).
-- **Quarto:** `canonical-url` belongs under `format: html:` and needs `site-url`. Only a full render from the blog root (not a single-file or subdirectory render) fully processes the feed.
+- **Quarto:** `canonical-url` belongs under `format: html:` and needs `site-url`. Rendering one post still regenerates the listing pages and the feed, and `set-doi-guid.R` runs afterwards; the difference from a full render is that a missing DOI only warns instead of stopping the render.
 - **Git and iCloud:** the repository lives in iCloud Drive, which risks duplicate files named "... 2" (for example `_site/post 2`, `talk 2`, `site_libs 2`; these should be cleaned up). A stale `.git/index.lock` makes git show every file as a staged deletion plus untracked; fix it by moving the lock aside and running `git reset`.
 - `_book` in another repo (the R Workflow book): tracked files ignore `.gitignore`; use `git rm -r --cached` and check with `git check-ignore --no-index -v`.
 

@@ -1,0 +1,14 @@
+---
+author:
+  - name: Frank Harrell
+    url: https://hbiostat.org
+date: 2026-12-03
+title: "Developing a Lean IDE for R"
+description: "Existing integrated development environments for R such as `RStudio` and `Positron` have large footprints.  This talk covers an exercise in creating R functions and shell scripts to provide a lean IDE for R using the `Cot` editor and a browser."
+categories: [2026, computing, r]
+---
+
+* Events
+  - Statistical Computing Series, Vanderbilt University Department of Biostatistics, 2026-10-15
+
+* [Slides](https://hbiostat.org/talks/leanride.html)
