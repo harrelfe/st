@@ -1,0 +1,884 @@
+---
+title: "Extending Ordinal Regression with Y-Dependent Effects"
+author:
+- name: Frank Harrell
+  orcid: 0000-0002-8271-5493
+  url: https://hbiostat.org
+  affiliation: Department of Biostatistics<br>Vanderbilt University School of Medicine
+date: "2026-12-20"
+date-modified: "last-modified"
+draft: false
+categories: ["2026", computing, hypothesis-testing, inference, likelihood, ordinal, regression, survival-analysis, variability]
+description: "The cumulative probability model (CPM) family of ordinal semiparametric models is an extremely rich one, taking in a huge variety of standard statistical procedures as special cases.  CPMs replace distributional and parallelism (e.g. equal variance or proportional odds) assumptions with just parallelism assumptions.  By adding $Y$-dependent effects (yde), parallelism assumptions can be relaxed.  This article provides examples of extended CPMs to handle (1) unequal variances when comparing means and (2) crossing survival curves, both analyzed with the R `rms` package `orm` function.  When yde is absent, CPMs work beautifully for continuous $Y$ with no tied values.  When yde is present there is a complication for continuous $Y$ that is addressed first."
+bibliography:
+  - /Users/harrelfe/web/bib/harrelfe.bib
+  - grateful-refs.bib
+code-fold: false
+format:
+  html:
+    fig-width: 5
+    fig-height: 3.4
+---
+
+```{r}
+#| code-fold: true
+#| label: setup
+require(rms)
+options(prType='html')
+require(data.table)
+options(datatable.print.nrows = 200, datatable.print.class=FALSE)
+require(tinyplot)
+ptheme <- function() tinytheme('classic', gap.axis=0, gap.lab=0.5)
+ptheme()
+tpar(facet.axes = 'outer')  # remove duplicate axis scales when faceting
+# Define the equivalent of lowess(..., iter=0) for tinyplot
+lowess_sm <-
+  type_loess(degree   = 1,
+             se       = FALSE,
+             family   = "symmetric",
+             control  = loess.control(iterations = 1, span=2/3)   # -> lowess(iter = 0)
+            )
+# Function to set par() for regular plots
+spar <- function() {
+  tinytheme('basic')
+  par(mar=c(3.85,5.7,.5,.5), lwd=1.75,
+      mgp=c(2.83, .445, 0), tcl=-0.4, las=1,
+      cex.lab=1.15, cex.axis=0.8)
+  invisible()
+}
+# Function to compute the ECDF for tinyplot
+# If there are more than maxn points on the ECDF, show only maxn steps
+eCDF <- function(x, maxn=Inf, names=c('x', 'y')) {
+  g <- ecdf(x)
+  x <- knots(g)  # calls stats:::knots.stepfun
+  n <- length(x)
+  if (n <= maxn) return(structure(list(x, g(x)), names=names))
+  i <- unique(round(seq(1, n, length.out = maxn)))
+  i[1] <- 1L
+  i[maxn] <- n
+  structure(list(x[i], g(x[i])), names=names)
+}
+# Functions to retrieve column or row values of the current panel when
+# faceting with tinyplot
+colval <- function(f, ii) as.numeric(sub("^(.*?)~.*", "\\1", f[[ii]]))
+rowval <- function(f, ii) as.numeric(sub("^.*?~(.*)", "\\1", f[[ii]]))
+require(ggplot2)
+setwd('~/i/R/blog/q/post/ecpm')  # needed for Positron not RStudio
+```
+
+# Background {#sec-background}
+
+The standard cumulative probability model (CPM) can be written
+$$
+  P(Y \ge y \mid X) = F\bigl(\alpha_{y} + X\beta),
+$$
+where $F$ is a smooth increasing function that transforms a number with an unlimited range to the $[0,1]$ interval.  Each distinct value of $y$ beyond the lowest $Y$ has its own intercept $\alpha_{y}$.  $X$ represents a design matrix of covariates, and $\beta$ are the regression coefficients.  The R `rms` package `orm` package can fit such cumulative probability models (CPMs) quickly even with hundreds of thousands of $\alpha$s, and beginning with `rms` version 8.3 can also fit $y$-dependent effects (yde) with a very large number of $\alpha$s.  $F$ is the inverse of the _link function_, with common choices of links being the logit (proportional odds model), log-log (proportional hazards model if $Y$ is continuous), and probit (which generalizes the traditional linear model with normally distributed residuals).  Standard CPMs assume a constant effect of $X$ on the link ($F$ inverse) scale, i.e., parallelism of link-transformed cumulative distributions of $Y$ across levels of $X$.  Parallelism is synonymous with proportional odds/hazards, and equal variances in a linear model. [See [this](https://hbiostat.org/ordinal) for a description of other R packages that implement non-parallel ordinal models, and a comparison of package capabilities.]{.aside}
+
+See @har26uni for a compilation of the huge number of standard statistical procedures that are special cases of CPMs.
+
+The extended non-parallel CPM has $y$-varying effects:
+
+$$
+  P(Y \ge y \mid X, Z) = F\bigl(\alpha_{y} + X\beta + Z\tau g(y)),
+$$
+where $Z$ is a design matrix with $m$ columns specifying which predictors are allowed to have $y$-varying effects.  $Z$ is usually a proper subset of $X$.  $\tau$ is an $m \times q$ matrix of parameters which are the $y$-dependent effects.  $g(y)$ is a function of the univariate vector $y$ whose value is a $q$-column matrix.  In the R `rms` `orm` function and the `rmsb` package `borm` function, $Z$ is specified as an R formula with no left-hand-side, and $g$ is specified as the argument named `ytrans`.
+
+The $y$-dependency function $g$ can run all the way from virtually nonparametric to being fully parametric.  Here are some forms $g$ can take:
+
+* $g$ computes a single indicator variable to allow $X$ to have special effects for $Y\ge y$ for one specific $y$ value.  For example, death might be the highest level of a discrete ordinal $Y$, and we want to allow the treatment variable to have a different effect on death than it does on the non-fatal outcome components.
+* $g$ computes a matrix of indicator variables corresponding to all but the first two levels of $Y$.  This unconstrained approach allows for a great variety of $Z$ effects across all levels of $Y$, at a great cost in the number of parameters to estimate in $\tau$.
+* $g$ is a smooth function for interval-scaled $Y$.  When $g(y)=y$ this achieves a linear rescaling of $Y$ across $Z$ levels, e.g., allowing the standard deviation of $Y$ to vary with one of the $X$s.  If $g(y) = [y, y^{2}]$ the rescaling is more flexible and can be non-monotonic in $y$.
+* When using a log-log link, $Y$ represents possibly censored survival times, and $g(y) = \log(y)$ the model is equivalent to a Cox proportional hazards model allowing for non-proportional hazards (time-varying effects) of select covariates.
+* $g$ is a combination of smooth and discontinuous functions that allows for a systematic departure from parallelism then an abrupt special effect of $Z$ at the highest value of $Y$, e.g., a two-column matrix function $g(y) = [y, y=20]$ where $y=20$ denotes a 0/1 indicator.
+
+For the logit link, the extended CPM is the partial proportional odds model (@pet90par), constrained or unconstrained depending on whether $g$ creates fewer than $k-2$ columns, where $k$ is the number of distinct $Y$ in the data.  To get `orm` or `borm` functions to create a saturated $g$ function for you, specify `ytrans='all'`, which is allowed for $k \le 50$.  This generates a $k-2$-column $Y$ transformation defined by a subset of an identify matrix (e.g., unconstrained partial PO model).
+
+In a no-covariate model, maximum likelihood estimates (MLE) of $\alpha_{y}$ are the link-transformed complements of the empirical cumulative distribution function, so they are forced to be in descending order.  [When there is right-censoring, the $\hat{\alpha}_{y}$ are link-transformed Kaplan-Meier estimates after shifting by one time point.]{.aside}
+In a model with predictors but no-yde, MLEs of $\alpha_{y}$ are also forced to be in descending order, so all estimates of $P(Y \ge y | X)$ are non-increasing as $y$ increases.  With yde, when computing MLEs of $\alpha, \beta, \tau$, we would like $P(Y \ge y | X,Z)$ to be non-increasing as $y\uparrow$ but can't guarantee it unless for every $Z$, $\hat{\alpha}_{y} + Z\hat{\tau}g(y)$ are in order as $y\uparrow$.   These are more likely to be in order when there are ties in $Y$ so that the spacings between $\hat{\alpha}_{y}$ are wider.  See @sec-ex1 for more on this point.
+
+::: {.callout-note collapse="true"}
+## Extended CPM Examples Using the `rms` `orm` Function
+
+Here are examples of fitting various CPM extensions with $y$-dependent effects using the `rms` package `orm` function.  To get the corresponding Bayesian model fits, substitute `borm` (in the `rmsb` package) for `orm` below.
+
+**Example 1**: For an ordinal outcome with levels `at home`, `hospitalized`, `on ventilator`, `death`, assume proportional odds overall but have an exception that treatment can have a special effect on `death`.
+
+```{r eval=FALSE}
+orm(y ~ treatment + symptoms, ~ treatment, function(y) 1 * (y == 'death'))
+```
+
+**Example 2**: Allow for different scale for males vs females using a
+semiparametric version of the unequal variance $t$-test
+but with covariate adjustment for x2 (quadratic fit).
+`I`=R's built-in identity function
+
+```{r eval=FALSE}
+orm(y ~ sex + pol(x2, 2), ~ sex, ytrans=I, family='probit')
+```
+
+**Example 3**: Allow for a different slope but not different shape of x1
+effect for all but first two levels of discrete $Y$
+(unconstrained partial PO model)
+
+```{r eval=FALSE}
+orm(y ~ rcs(x1, 4) + pol(x2, 2), ~ x1, ytrans='all')
+```
+
+**Example 4**: Fit a proportional hazards model with non-proportional hazards
+for treatment, allowing for crossing of survival curves, by
+adding a $\log(t) \times$ treatment interaction
+
+```{r eval=FALSE}
+Y <- Ocens(etime, ifelse(death == 1, etime, Inf)) # right censoring
+orm(Y ~ treatment + age, ~ treatment,
+    ytrans=log, family='loglog')
+```
+
+**Example 5**: Allow for a smooth departure from proportional odds for
+treatment and age over the whole range of Y but also have a
+special effect for the highest Y-value
+
+```{r eval=FALSE}
+g <- function(y) cbind(y, y==20)  # n by 2 matrix
+orm(y ~ treatment + age, ~ treatment + age, ytrans=g)
+```
+
+**Example 6**: Instead of stratifying on medical diagnosis, which makes
+inference for dx difficult, add only 2 parameters per diagnosis
+to allow flexibility in per-diagnosis survival curve shapes.
+Center events times for better numerical stability and
+interpretability of $\beta$.
+This is similar to estimating adjusted survival curves in a
+Cox PH model stratifying on dx.
+
+```{r eval=FALSE}
+g <- function(y, bar)
+      cbind(loglin=log(y) - bar, logquad = (log(y) - bar) ^ 2)
+# Define default value of bar so function is self-contained for
+# future predictions.  Y (right censored) is computed above.
+formals(g)$bar <- mean(log(etime[death == 1]))
+orm(Y ~ rcs(age, 4) + dx, ~ dx, ytrans = g, family='loglog')
+```
+
+**Example 7**: Suppose that an ordinal outcome is intended to reflect kidney function, and consists of all levels of serum creatinine (`SCr`) measured at 4 weeks, with clinical event overrides of emergency dialysis and death.  With y-dependent effects we must do some binning so that there $\ge 10$ patients per `SCr` level, using the `Hmisc` package `cutGn` function. Each bin is represented by the mean of all the original `SCr` values within a bin.  Assuming `SCr` ranges from 0.1 to 25.0 let's code dialysis as 30 and death as 31.  Allow the patient baseline characteristics to predict death and dialysis differently from the way they predict `SCr`, and assume that the relationships with dialysis are similar to the relationships with death.  [In the 9105 patient `support2` dataset of critically ill adults, there were 130 distinct `SCr` values.  After binning there were 82 distinct values.  **Note**: As long as the codes for dialysis and death are above the highest observed `SCr`, the intercepts and regression coefficients are invariant to the choice of codes.]{.aside}
+
+```{r eval=FALSE}
+SCr <- cutGn(SCr, m=10)    # kept continuous but slightly binned
+SCr[dialysis] <- 30        # assumes dialysis, death are
+SCr[death]    <- 31        # logical variables
+g <- function(y) 1 * (y >= 30)
+# To untie dialysis and death effects of predictors specify
+# function(y) cbind(dialysis = 1 * (y == 30), death = 1 * (y == 31))
+orm(SCr ~ rcs(SCr_baseline, 5) + rcs(age, 4) + sex,
+        ~ rcs(SCr_baseline, 5) + rcs(age, 4) + sex, ytrans=g)
+```
+
+**Example 8**: In MOST (Markov Ordinal State Transition) models where Y is discrete and involves more than one type of event, some events often have different timings than others.  For example deaths may tend to occur later and myocardial infarctions earlier in follow-up.  This is accounted for by allowing for non-proportional odds in elapsed time.
+
+```{r eval=FALSE}
+orm(y ~ y_previous + rcs(time, 4) + age + dz_severity +
+        cluster(patient_id),
+      ~ rcs(time, 4), ytrans='all')
+```
+
+:::
+
+# CPM for the Unequal Variance Two-Sample Problem
+
+Consider the comparison of two samples of a continuous or ordinal response variable $Y$, without covariate adjustment.  Suppose we have $n$ samples from each of two groups, and denote the groups by $X=0, 1$.  The classic parametric approach to comparing central tendency of $Y$ across groups is the original $t$-test, which assumes $Y$ comes from normal distributions with equal variance.  The [Welch $t$-test](https://en.wikipedia.org/wiki/Welch's_t-test) is an approximate method that allows the two groups to have unequal variance and still allows means to be compared.
+
+The most common nonparametric test for the two-group comparison is the Wilcoxon-Mann-Whitney two-sample rank test, which is a special case of the proportional odds CPM (@har22equ).  The Wilcoxon test is readily generalized by CPMs with different links (e.g., probit, log-log (log-rank test)) and by incorporation of y-dependent effects (yde) which are the focus of this article.
+
+Standard CPMs do not have y-dependent effects so they assume that the two groups are location shifts from each other, which is equivalent to having parallelism of the two cumulative distribution functions when these CDFs are transformed by the link function being assumed.  For normality with equal variance, the probit ordinal CPM exactly matches the data generating process, and results in excellent power and predictive accuracy.  If variances are unequal, failure to account for this in the model specification can cause the same damage as using the ordinary $t$-test when the Welch test should have been used.[It is important to note that unlike either $t$-test, nonparametric tests and CPMs without yde are invariant to monotonic transformations of $Y$.  For parametric tests, $Y$ must be nearly perfectly transformed before the analysis commences.]{.aside}
+
+A fully nonparametric approach is to stratify on $X$, computing and comparing two empirical CDFs using the Kolmogorov-Smirnov two-sample test.  This is equivalent to stratified CPMs in which each value of $X$ has its own set of intercepts.  There will be no problems with maximum likelihood like what we find below, but the stratified procedure does not allow inference about the $X$ effect.
+
+Let $X\in\{0,1\}$ denote the sample, with $Y\mid X=x \sim N(\mu_x,\sigma_x^2)$ for $x=0,1$.
+The extended CPM we choose is
+$$
+  P(Y \ge y \mid X) = \Phi\bigl(\alpha_{y} + X\beta + X\tau y\bigr),
+$$
+where $\Phi$ is the standard normal CDF, $y$ ranges over the distinct observed
+values of $Y$ except the smallest, and $\alpha_{y}$ are order-restricted but otherwise free intercepts, with the number of $\alpha$s being the number of distinct values of $Y$ minus one.
+
+## Matching the CPM to the Data-Generating Model
+
+For $X=x$, the unequal variance $t$-test has exactly the following assumptions:
+
+$$
+  P(Y\ge y\mid X=x) = 1-\Phi\!\left(\frac{y-\mu_x}{\sigma_x}\right)
+  = \Phi\!\left(\frac{\mu_x}{\sigma_x}-\frac{y}{\sigma_x}\right).
+$$
+Hence the probit of the exceedance probability is exactly linear in $y$ in each group:
+\begin{align}
+  \Phi^{-1}\bigl[P(Y\ge y\mid X=0)\bigr] &= \frac{\mu_0}{\sigma_0}-\frac{y}{\sigma_0},\\
+  \Phi^{-1}\bigl[P(Y\ge y\mid X=1)\bigr] &= \frac{\mu_1}{\sigma_1}-\frac{y}{\sigma_1}.
+\end{align}
+
+The CPM states $\Phi^{-1}\bigl[P(Y\ge y\mid X)\bigr]=\alpha_{y}+X\beta+X\tau y$.
+
+$X=0$: The model gives
+$$
+  \alpha_{y}=\frac{\mu_0}{\sigma_0}-\frac{y}{\sigma_0}.
+$$
+
+For the CPM, the $\alpha_{y}$ are free (nonparametric) intercepts, so they absorb this
+baseline function exactly.  If the parametric model assumptions hold, the CPM intercepts are linear in $y$, corresponding to a $q-q$ plot being linear.
+
+$X=1$: The CPM gives $\alpha_{y}+\beta+\tau y$. Substituting
+$\alpha_{y}$ from above and equating to the $X=1$ line,
+$$
+  \beta+\tau y
+  = \left(\frac{\mu_1}{\sigma_1}-\frac{\mu_0}{\sigma_0}\right)
+    - y\left(\frac{1}{\sigma_1}-\frac{1}{\sigma_0}\right).
+$$
+This must hold for every $y$, and both sides are linear in $y$. Matching
+intercept and slope gives the population values
+$$
+  \boxed{\;\beta=\frac{\mu_1}{\sigma_1}-\frac{\mu_0}{\sigma_0},
+  \qquad
+  \tau=\frac{1}{\sigma_0}-\frac{1}{\sigma_1}.\;}
+$$
+
+Note that when $\sigma_{0}=\sigma_{1}$ so that $\tau=0$, $\beta$ is the standardized difference in means, and the common standard deviation is minus one divided by the slope of $\hat{\alpha}$ on $y$.
+
+@kul26alt discusses stochastic ordering in the context of the two-sample problem under normality with unequal variances, and show the relevance of the difference in standardized means (difference in $z$ scores) when trying to determine whether the cumulative distribution function for one group is always above the CDF of the other group (stochastic dominance).  They describe in their Section 7 why the following quantity is important to stochastic dominance when $\sigma_{0} \neq \sigma_{1}$.[With equal variances only $\mu_{1}-\mu{2}$ matters, and when this is nonzero one group always dominates the other's distribution.]{.aside}
+
+$$
+  A = \left(\frac{\mu_1}{\sigma_1}-\frac{\mu_0}{\sigma_0}\right) \left(\frac{1}{\sigma_{1}} - \frac{1}{\sigma_{0}}\right)^{-1} = \frac{\beta}{- \tau}
+$$
+
+$A$ is the point at which the two CDFs cross if the variances are unequal.  If $A$ is outside the range of the data, then the data support one direction of stochastic ordering for $X=0,1$.
+
+# Simulation
+
+Consider an R function to draw samples for one study, fit a probit model with y-dependent effects (allowing a rescaling of $Y$ for group $X=1$), and save estimated $\beta$ and $\tau$ and the 2 degree of freedom likelihood ratio $\chi^2$ statistic plus other information.  Rescaling for $X=1$ is assumed to be linear, which is concordant with the parametric model specification as seen above.
+
+```{r}
+one <- function(mu0, mu1, sigma0, sigma1, n, m=1, yde=TRUE,
+                center=FALSE, debug=FALSE, trace=0,
+                abstol=1e10, opt_method='NR', eps=0.0005,
+                prstats=FALSE, pl=FALSE) {
+  # m is the minimum number of observations to have in a binned version of
+  # the data, with default m=1 indicating no binning
+  if(debug) {.i. <<- .i. + 1; set.seed(.i.)}
+  y <- c(rnorm(n, mu0, sigma0), rnorm(n, mu1, sigma1))
+  x <- c(rep(0, n), rep(1, n))
+  dxy <- unname(somers2(y, x)['Dxy'])
+  if(prstats) {
+    cat('Means:', tapply(y, x, mean), '\n')
+    cat('SDs:',   tapply(y, x, sd),   '\n')
+  }
+  if(pl) d <- data.table(type='unbinned', x, y)
+  dxy_bin <- dxy
+  if(m != 1) {
+    y <- cutGn(y, m=m)   # is in Hmisc
+    dxy_bin <- unname(somers2(y, x)['Dxy'])
+    if(pl) d <- rbind(d, data.table(type='binned', x, y))
+  }
+  iobs <- Iobs(y, x)
+  if(pl) plt(jitter(x, amount=0, factor=2) ~ y, facet = ~ type, data=d, ylab='x')
+
+  if(! yde) f <- orm.fit(x, y, family='probit')
+  else {
+    bar <- if(center) mean(y) else 0
+    yt <- function(y, bar) y - bar
+    formals(yt)$bar <- bar
+    f <- orm.fit(x, y, Z=x, ytrans=yt, family='probit', trace=trace,
+                 opt_method=opt_method, eps=eps, abstol=abstol, maxit=60)
+  }
+  if(debug) cat(.i., f$fail, ' ', file='/tmp/z')
+  if(length(f$fail) && f$fail)
+    return(list(beta=NA_real_, tau=NA_real_, lr=NA_real_, dxy=dxy, dxy_bin=dxy_bin, iobs=iobs))
+  co   <- coef(f)
+  beta <- unname(co['x[1]'])
+  tau  <- if(yde) unname(co['Z[1] * g']) else 0.
+  lr   <- unname(f$stats['Model L.R.'])
+  list(beta=beta, tau=tau, lr=lr, dxy=dxy, dxy_bin=dxy_bin, iobs=iobs)
+}
+## Proportion of observations whose Y value also occurs in the other group
+## y: response vector; x: 0/1 group indicator
+Iobs <- function(y, x) {
+  u  <- match(y, unique(y))                 # hash-based index of distinct y values, O(N)
+  k  <- max(u)
+  n0 <- tabulate(u[x == 0], nbins = k)     # counts per distinct y value, group 1
+  n1 <- tabulate(u[x == 1], nbins = k)     # counts per distinct y value, group 2
+  both <- n0 > 0L & n1 > 0L                 # y values present in both groups
+  sum(n0[both] + n1[both]) / length(y)
+}
+```
+
+## Checking Performance of Likelihood Ratio Tests Under the Null
+
+As will be seen later, CPMs with y-dependent effects (yde) require more care than fitting CPMs that assume parallelism (e.g., proportional odds).  Let's first make sure that when yde is absent and the sample size is small the likelihood ratio $\chi^2$ statistic with one degree of freedom closely follows a $\chi^{2}_{1}$ distribution.  When this holds, the $\chi^{2}_{1}$ cumulative distribution function evaluated at the observed LR statistics follows a uniform distribution, i.e., its empirical cumulative function is the line of identity.  Run 20,000 simulations for the no-y-dependent effect case and for 10 y-dependent effect cases ranging from no binning to binning with a minimum of 10 observations per bin.  [The `Hmisc` package `cutGn` function does the binning, and guarantees a minimum number of observations in each bin.  All the original values within a bin are averaged, and the original values are replaced by the mean of the bin's $Y$ values.]{.aside}
+```{r sim0}
+design <- setDT(expand.grid(yde=0:1, m=1:10, reps=1:20000))
+design <- design[yde == 1 | (yde == 0 & m == 1)]
+set.seed(11)
+if(file.exists('sim0.rds')) r <- readRDS('sim0.rds') else {
+  r <- design[, one(0, 0, 1, 1, 50, m, yde), by=.(yde, m, reps)]  #  498 sec
+  saveRDS(r, 'sim0.rds')
+  }
+crit <- function(yde) qchisq(0.95, 1 + yde)
+mrnd  <- function(x) round(mean(x), 3)
+g <- function(beta, tau, lr, yde, iobs)
+  list(beta=mrnd(beta), tau=mrnd(tau), lr=mrnd(lr), alpha=mrnd(lr > crit(yde)),
+       Iobs=mrnd(iobs))
+r[, g(beta, tau, lr, yde, iobs), by=.(yde,m)]
+```
+
+For the no-yde case, type I assertion probability $\alpha$ is estimated to be 0.055 (proportion of calculated LR above the 0.95 quantile of the $\chi^{2}$ distribution), very close to the target 0.05.  For the yde case, i.e., allowing for unequal variances for $X=0,1$, the mean LR $\chi^2$ is closest to 2.0 at a bin size of $m=10$ with a mean LR value of 2.107.  Simulated $\alpha=0.057$, not far from the target 0.05.
+
+Check the entire LR $\chi^2$ distributions.  The probability integral transformation, i.e., computing the theoretical $\chi^{1}_{1}$ or $\chi^{2}_{2}$ cumulative distribution function evaluated at the observed LRs, should have an empirical cumulative distribution function (ECDF) near the line of identity, which would indicate a true uniform $U(0,1)$ distribution.
+
+```{r cdfbym}
+#| fig-height: 4
+#| fig-width: 6
+#| label: fig-ecdfbym
+#| fig-cap: "Empirical distributions of $\\chi^{2}$-transformed LR statistics (black) vs. line of identity (blue), achieved if a perfect $\\chi^2$ distribution holds"
+r[, prob := pchisq(lr, 1 + yde)]
+w <- r[, eCDF(prob, maxn=1000), by=.(yde, m)]
+mlab <- function(yde, m) {
+  if(length(yde) == 1) yde <- rep(yde, length(m))
+  ifelse(yde ==1, paste0('yde m=',
+         ifelse(m == 10, '', ' '), m), 'no yde')
+}
+plt(y ~ x, facet = ~ mlab(yde, m), type='s', data=w,
+    draw = abline(a=0, b=1, col='blue'),
+    xlab=expression(paste(chi^2, ' Probability')), ylab='ECDF')
+```
+
+The distribution is seen to be almost exactly $\chi^{2}_{1}$ for the no yde case.  When a $\tau$ parameter is present in the models for the yde cases, there are significant departures from a $\chi^{2}_{2}$ distribution with m < 4, especially when there is no binning ($m = 1$) or binning of only adjacent pairs of observations ($m = 2$).  By the time continuous $Y$ values are grouped into a minimum of $m=6$ observations there is no noticeable departure from a $\chi^{2}_{2}$ distribution. $m=10$ seems to achieve a nearly perfect fit to the $\chi^{2}_{2}$ distribution for LR.
+
+The failure of the likelihood ratio $\chi^{2}$ to have a $\chi^{2}_{2}$ distribution under the null when yde is present and $Y$ is continuous is caused by the same problem in the behavior of the log likelihood that causes the distribution of Rao's efficient score test in a partial proportional odds model to be far from $\chi^{2}$ as reported by @pet90par.  @bra90ass had developed a score test for non-proportional odds, but this test, although implemented in numerous software packages without warning, can be highly anti-conservative, causing many researchers to be too worried about non-proportional hazards.  The Brant score test, like the extended CPM, requires several observations per $Y$-level to work correctly.
+
+Without yde, the single parameter $\beta$ is estimated by a global, rank-based comparison between the two groups' entire distributions.  It's well-behaved precisely because it aggregates information across the whole range, including the many nuisance intercepts.  Adding $\tau$ asks a fundamentally different, harder question: not "are the groups different overall" but "how does the group difference change as a function of Y." That requires local information at each point in the Y-range — you can't average your way out of a sparse region the way the global comparison can.
+
+Without yde, the spacing between $Y$ values does not enter the likelihood, and intercepts are automatically forced to be in order because cumulative probabilities are.  CPMs are like shifted empirical cumulative distribution functions.  With yde and a smooth $y$-dependent effect, the $\tau$ terms bring in the spacings on the raw data scale.  The estimation process has to dance around to keep cell probabilities positive.  To explore this further it would be worthwhile to examine differences in consecutive intercepts vs. differences in consecutive raw $Y$ values as in @sec-ex1.
+
+Wilks' theorem guarantees a limiting $\chi^2$ distribution for LR test statistics.  It assumes a fixed number of parameters. When $Y$ is continuous, the number of intercepts grows with the number of
+distinct $Y$ values, $k \sim n$.  The strict ordering of maximum likelihood estimates without yde makes LR tests still work quite well.  With yde, $τ$ terms interact with every intercept through $g(y)$, so profiling out the
+intercepts leaves corrections to the profile likelihood that don't vanish when $k$ grows like $n$. This is a
+Neyman–Scott-type incidental-parameters problem.
+
+Another explanation for the difficulty may be having a low fraction of values of $Y$ in the $X=0$ group that also occur in $X=1$ observations.  Binning raises that fraction.  An index that empirically quantifies the likelihood of getting poorly performing $\chi^2$ statistics or biased $\hat{\beta}$ or $\hat{\tau}$ is as follows.  Let $n_{jx}$ be the number of observations with $Y=y_j$ and $X=x$, for $j=1,\dots,k$ distinct values of $Y$ and $x\in\{0,1\}$, and let $N=\sum_{j=1}^{k}(n_{j0}+n_{j1})$. Then
+
+$$
+  I_{\mathrm{obs}} \;=\; \frac{1}{N}\sum_{j=1}^{k}\bigl(n_{j0}+n_{j1}\bigr)\,
+  \!\left[n_{j0}>0 \ \text{and}\ n_{j1}>0\right],
+$$
+
+the proportion of observations whose $Y$ value also occurs in the other group.  Here $[u]$ denotes a 0/1 indicator for the truth of $u$.
+
+Binning also lowers the chance that cumulative probabilities $P(Y \ge y |X, Z)$ become out of order as $y$ increases, for some $y$ and $Z$ combinations.  This is discussed in @sec-ex1.
+
+Let's use a CPM to estimate for the yde case how much of the variation in LR $\chi^{2}$ under the null can be explained by bin size $m$ and $I_\text{obs}$.  First look at how the bin size $m$ relates to $I_\text{obs}$ for individual simulated datasets.  Mean $I_\text{obs}$ by $m$ was given in the table above.
+
+```{r}
+#| label: fig-iobsvsm
+#| fig-cap: !expr paste("Relationship between $I_\\text{obs}$ and $m$ in", r[yde == 1, .N], "simulated datasets")
+w <- r[yde == 1]
+lio <- expression(I[obs])
+plt(iobs ~ m, type='hexbin', data=w, ylab=lio)
+w[, round(rcorr(cbind(m, '|Dxy|'=abs(dxy_bin), iobs, lr), type='spearman')$r, 3)]
+# Compute Spearman correlation between Iobs and LR for each m
+w[, .(rho = round(spearman(iobs, lr), 3)), by=m]
+w[, .(MeanLR = mean(lr)), by=m]
+```
+
+```{r}
+#| label: fig-lrvsiobs
+#| fig-height: 2.5
+#| fig-width: 4
+#| fig-cap: "_loess_ estimates of mean LR $\\chi^2$ statistics vs. a sample's $I_\\text{obs}$ value"
+plt(lr ~ iobs, type=lowess_sm, data=w, xlab=lio, ylab='LR')
+```
+
+To achieve a mean LR $\chi^2$ of nearly 2.0 required $m=9$ or $I_\text{obs} > 0.98$.  It requires $m > 6$ to have mean $I_\text{obs} > 0.98$.  $I_\text{obs}$ is more predictive of LR than $m$ based on Spearman $\rho$ ($\rho=-0.113$ vs. $-0.161$).[Note that these conclusions depend on the true $\mu$ and $\sigma$ used in the simulation.]{.aside}
+
+As will be studied below, having too much separation on $Y$ between groups makes it hard to identify whether a shift in the mean or a shift in the variance is at play, when using ordinal models.
+
+Now repeat the simulations for $n=500$ per group for the yde case.
+
+```{r sim0a}
+design <- setDT(expand.grid(m=1:10, reps=1:20000))
+set.seed(13)
+if(file.exists('sim0a.rds')) r <- readRDS('sim0a.rds') else {
+  r <- design[, one(0, 0, 1, 1, 500, m), by=.(m, reps)]  # 878 sec
+  saveRDS(r, 'sim0a.rds')
+  }
+r[, g(beta, tau, lr, yde=1, iobs), by=.(m)]
+```
+
+```{r cdf2}
+#| fig-height: 4
+#| fig-width: 6
+#| label: fig-ecdfbym500
+#| fig-cap: "Empirical distributions of $\\chi^{2}$-transformed LR statistics for $n=500$ (black) vs. line of identity (blue), achieved if a perfect $\\chi^2$ distribution holds"
+r[, prob := pchisq(lr, 2)]
+w <- r[, eCDF(prob, maxn=1000), by=.(m)]
+plt(y ~ x, facet = ~ mlab(1, m), type='s', data=w,
+    draw = abline(a=0, b=1, col='blue'),
+    xlab=expression(paste(chi^2, ' Probability')), ylab='ECDF')
+```
+
+Instead of examining true LR distributions separately by $m$, stratify by deciles of $I_\text{obs}$.
+
+```{r}
+#| fig-height: 4
+#| fig-width: 6
+#| label: fig-ecdfbyiobs500
+#| fig-cap: "Empirical distributions of $\\chi^{2}$-transformed LR statistics stratified by deciles of $I_\\text{obs}$ for $n=500$ (black) vs. line of identity (blue), achieved if a perfect $\\chi^2$ distribution holds"
+w <- r[, eCDF(prob, maxn=1000), by=.(decile = cut2(iobs, g=10))]
+plt(y ~ x, facet = ~ decile, type='s', data=w,
+    draw = abline(a=0, b=1, col='blue'),
+    xlab=expression(paste(chi^2, ' Probability')), ylab='ECDF')
+```
+
+From the first plot, $m=10$ ($\alpha=0.053$) perform best for $n=500$ per group, and this $m$ may be a good universal binning choice if maximum likelihood estimates of $\beta, \tau$ perform well for a variety of true means and variances.  $m=8$ is almost as good.  Remember that binning is not needed when yde is absent.  From the second plot, the $p$-value distribution is correctly uniform around the time $I_\text{obs} > 0.97$.
+
+## Performance of Binning For Large $n$
+
+Check MLEs and LR $\chi^2$ for $n=50000$ per group (99,999 intercepts with no binning) when the minimum bin size is 10 or 20 and $X$ is ignorable.  With $m=20$ there are approximately 5000 intercepts.
+
+```{r sim0b}
+design <- setDT(expand.grid(m=c(10, 20), reps=1:10000))
+set.seed(15)
+if(file.exists('sim0b.rds')) r <- readRDS('sim0b.rds') else {
+  r <- design[, one(0, 0, 1, 1, 50000, m), by=.(m, reps)]  # 5604 sec
+  saveRDS(r, 'sim0b.rds')
+  }
+r[, g(beta, tau, lr, yde=1, iobs), by=m]
+```
+
+The average $\beta$ and $\tau$ are zero to 3 decimal places.
+$m=10$ does seem to be an adequate universal choice.
+
+
+## Performance of MLEs for Various True $\mu, \sigma$
+
+Simulate a variety of $\mu_1$ and $\sigma_1$ holding $\mu_{0}=0, \sigma_{0}=1$ for a range of sample sizes and for a bin size of $m=10$.
+
+```{r}
+d <- expand.grid(n      = c(seq(20, 250, by=5), seq(220, 500, by=20),
+                            seq(600, 1000, by=100)),
+                 mu1    = seq(0, 3, by=0.5),
+                 sigma1 = seq(0.5, 2.5, by=0.5),
+                 reps   = 1:50)
+setDT(d)
+```
+
+For each combination of parameters display the amount of separation in the population distributions of $Y$ for $X=0, 1$, i.e., the _probability index_ or $c$-statistic (Wilcoxon test concordance probability).  Separation is equivalent to Somers' $D_{xy}$ rank correlation between $X$ and $Y$.  When separation is 1.0 there is complete separation in the $X=0,1$ distributions.  This occurs when the difference in true means is large with reference to the standard deviations.
+
+```{r}
+w <- d[n == 20 & reps == 1]
+# Compute population rank separation
+sepf <- function(mu1, sigma1) {
+  delta <- mu1 - 0.
+  sigma <- sqrt(1 + sigma1 ^ 2)
+  2 * pnorm(abs(delta) / sigma) - 1
+}
+u <- w[, .(separation = sepf(mu1, sigma1)), by=.(mu1, sigma1)]
+setorder(u, - separation)
+head(u)
+# Find mu1, sigma1 having maximum Y-separation between X=0,1
+w <- u[separation == max(separation)]
+w
+x <- seq(-4, 6, length=200)
+y <- c(dnorm(x, 0, 1), dnorm(x, w$mu1, w$sigma1))
+X <- c(rep(0, length(x)), rep(1, length(x)))
+x <- c(x, x)
+```
+
+```{r}
+#| label: fig-densities
+#| fig-width: 4
+#| fig-height: 2.5
+#| fig-cap: "Probability density functions for the most separated distributions studied"
+plt(y ~ x | factor(X), type='l', legend=list(title=expression(X)))
+```
+
+```{r}
+#| label: fig-parmsvssep
+#| fig-width: 4.5
+#| fig-height: 2.8
+#| fig-cap: "Indexes of distributional separation for combinations of $\\mu_1$ and $\\sigma_1$"
+plt(sigma1 ~ mu1 | separation, type='p', data=u,
+    xlab=expression(mu[1]), ylab=expression(sigma[1]))
+```
+
+Run simulations for all parameter combinations.
+
+```{r sim2}
+set.seed(7)
+if(file.exists('sim2.rds')) r <- readRDS('sim2.rds') else {
+  r <- d[, one(0., mu1, 1., sigma1, n, m=10),
+         by=.(n, mu1, sigma1, reps)]
+  saveRDS(r, 'sim2.rds')  # 942 sec
+}
+r[, cat(sum(is.na(beta)), 'of', nrow(r), 'simulations did not converge\n')]
+r <- r[! is.na(beta)]
+```
+
+For each $\mu_{1}, \sigma_{1}$ pair compute the true values of $\beta, \tau$.  Compute the total absolute error in estimating two parameters for each simulated sample's estimates and plot its distribution.  Since the range of $\beta$ studied is 0-6 and the range of $\tau$ is -1 to 0.6, errors in estimating $\tau$ will be given double weight.
+
+```{r}
+#| label: fig-errorhist
+#| fig-width: 4
+#| fig-height: 2.5
+#| fig-cap: "Histogram of total weighted absolute error in estimating $\\beta$ and $\\tau$"
+r[, true_beta := (mu1 / sigma1) - (0 / 1)]
+r[, true_tau  := (1 / 1) - (1 / sigma1)]
+r[, error     := abs(beta - true_beta) + 2 * abs(tau - true_tau)]
+plt(~ log10(error), type=type_hist(breaks=200),
+    xlab=expression(log[10](x)), xlim=c(-4, 3), data=r)
+```
+
+Use a CPM to describe tendencies for estimation errors to be large.  Use a slight amount of binning to speed up computations when there are many interaction terms in a model.  Fit models with all link functions to find the best fit (lowest deviance), which turned out to be a log-log link ordinal model.  Somers' $D$ is computed on binned $Y$ ($m=10$).
+
+```{r ormsummary}
+#| label: fig-ormanova
+#| fig-width: 5.5
+#| fig-height: 3.4
+#| fig-cap: "Variation in total absolute error explained by a variety of factors"
+r[, berror := cutGn(error, m=100)]
+f <- orm(berror ~ rcs(n, 4) * (pol(mu1, 2) + pol(sigma1, 2) +
+                  rcs(iobs, 5) + rcs(dxy_bin, 5)),
+         data=r, x=TRUE, y=TRUE)
+Olinks(f)
+r[, adxy := abs(dxy_bin)]
+r[, sep  := sepf(mu1, sigma1)]
+dd <- datadist(r); options(datadist='dd')
+f <- orm(berror ~ rcs(n, 4) * (pol(mu1, 2) * pol(sigma1, 2) +
+                  rcs(iobs, 4) + rcs(adxy, 4)),
+         data=r, family='loglog')
+spar()
+plot(anova(f))
+```
+
+Variation in the total absolute estimation error for $\beta, \tau$ is best explained by the sample size and by having knowledge of the underlying means and variances generating the data, according to Wald $\chi^{2}$.  But we need guidance for model fit trustworthiness that uses only available information.  So let's use the model with observed separation (Somers' $D$) and $I_\text{obs}$.
+
+```{r}
+#| label: fig-ormanova2
+#| fig-width: 5.5
+#| fig-height: 3.4
+#| fig-cap: "Variation in total absolute error explained by a observable factors"
+h <- orm(berror ~ rcs(n, 4) * (rcs(iobs, 5) + rcs(dxy_bin, 5)),
+         data=r, family='loglog')
+plot(anova(h))
+```
+
+$I_\text{obs}$ is a much better predictor of parameter estimation error than $D_{xy}$.
+Use the fitted CPM to estimate mean total weighted absolute error vs. $n$ and $I_\text{obs}$.
+
+```{r}
+#| label: fig-pmeans
+#| fig-cap: "Estimated mean absolute error estimated by log-log CPM holding $D_{xy}$ at the median"
+ggplot(Predict(h, iobs, n=c(25, 50, 75, 100, 150, 200, 500), fun='mean', conf.int=0)) +
+  xlab(expression(I[obs])) +
+  ylab('Mean Total |error|')
+```
+
+The graph shows us that wild estimates are likely of the $I_\text{obs} < 0.6$ especially if $n < 100$ per $X$-group.
+
+::: {.callout-note collapse="true"}
+## Estimation Error By True $\mu_{1}, \sigma_{1}$
+
+```{r}
+dsep   <- function(f, ii) {
+  sigma <- colval(f, ii)
+  mu    <- rowval(f, ii)
+  sep   <- round(sepf(mu, sigma), 3)
+  text(500, 12, sep)
+}
+ptheme()
+plt(error  ~ n, facet = mu1 ~ sigma1, type=lowess_sm,
+    draw = dsep(facets, ii),
+    data=r)
+```
+
+The numbers in the top center of each panel are the population separation indexes, with rows corresponding to $\mu_{1}$ and columns corresponding to $\sigma_{1}$. For most of the panels, the maximum likelihood estimates of $\beta, \tau$ are seen to be accurate. There is almost complete separation of distributions in the triangle of three combinations of $\mu_{1}, \sigma_{1}$ in the lower left.  Errors in estimating the two parameters are larger for $\sigma_{1}=0.5$ especially when $\mu_{1} > 1.5$ or $n < 200$.  Once the $Y$ distribution for $X=1$ is well separated from that for $X=0$ (large difference in means relative to SDs), standard deviations become non-identifiable in an ordinal model.
+
+:::
+
+::: {.callout-note collapse="true"}
+## In-Depth Look at $\mu_{1}=2.5, \sigma_{1}=0.5, n=25$
+
+Let's look at 500 fits for data simulated from $\mu_{1}=2.5, \sigma_{1}=0.5, n=25$.  First, print true parameter values.  Then simulate 500 datasets.
+
+```{r sim1combo}
+r[mu1==2.5 & sigma1 == 0.5 & n == 25 & reps == 1, .(true_beta, true_tau)]
+set.seed(2)
+des <- setDT(expand.grid(reps=1:500))
+w <- des[, one(0, 2.5, 1, 0.5, n=25, m=10), by=reps]
+w
+mdrnd <- function(x) round(median(x, na.rm=TRUE), 3)
+w[, .(mean_beta=mrnd(beta), median_beta=mdrnd(beta))]
+w[, .(mean_tau =mrnd(tau),  median_tau =mdrnd(tau))]
+```
+
+We see occasional wild values due to non-identifiable scale parameters.  The mean $\hat{\beta}$ is not robust.  The median is roughly 1.0 higher than the true $\beta$.  The mean $\hat{\tau}$ is too low, and the median is too high.
+
+Fit a model for a simulated dataset giving rise to wild values and see how the maximum likelihood estimation process converged.
+
+```{r}
+set.seed(45)
+one(0, 2.5, 1, 0.5, n=25, m=10, trace=1, prstats=TRUE, pl=TRUE)
+```
+
+The sample means and SDs are close to the population values, so this particular sample does not look unusual other than having very little overlap between $X=0,1$.  In the iterative MLE process, even thought the log-likelihood converged and the gradient was close to zero, parameter estimates are still changing a lot between iterations.  This indicates a flat likelihood surface or a singularity, meaning insufficient information to separate the data patterns into location and scale effects simultaneously.
+
+:::
+
+# Example: Two-Sample Comparison of Means {#sec-ex1}
+
+Simulate two normally distributed samples.  The first has $n=55$ from a population with $\mu_{0}=100, \sigma_{0}=13$ and the second has $n=70$ from $\mu_{1}=95, \sigma_{1}=7$.  These parameters correspond to the following true $\beta, \tau$ values:
+
+```{r}
+n0  <-  55
+n1  <-  70
+mu0 <- 100
+mu1 <-  95
+s0  <-  13
+s1  <-   7
+
+true_beta <- (mu1 / s1) - (mu0 / s0)
+true_tau  <- (1 / s0) - (1 / s1)
+cat('True values: β=', true_beta, '  τ=', true_tau, '\n')
+```
+
+Simulate one dataset and display descriptive statistics.
+
+```{r}
+#| label: fig-ttest
+#| fig-width: 7
+#| fig-height: 2.5
+#| fig-cap: "Spike histograms and quantiles for two samples"
+set.seed(13)
+x  <- c(rep(0, n0), rep(1, n1))
+y  <- c(rnorm(n0, mu0, s0), rnorm(n1, mu1, s1))
+# Expect Iobs=0 since there are no ties in the data
+cat('Iobs=', Iobs(y, x), '\n')
+d   <- data.table(x, y)
+histboxp(x=y, group=x)
+```
+
+```{r}
+#| label: fig-ttestcdf
+#| fig-cap: "Empirical CDFs for the two simulated samples"
+w <- d[, eCDF(y, names=c('xx', 'yy')), by=x]
+plt(yy ~ xx | factor(x), type='s', data=w,
+    xlab='y', ylab='CDF', legend=list(title='x'))
+g <- function(x) {
+  z <- list(Mean=mean(x), Median=median(x),
+           'Pseudo Median'=pMedian(x), SD=sd(x),
+           'Gini Mean Difference'=GiniMd(x))
+  lapply(z, function(x) as.numeric(round(x, 2)))
+}
+d[, g(y), by=x]
+```
+
+Use the Welch $t$-test to test $H_{0}: \mu_{1}=\mu_{0}$ and also compute an approximate 0.95 confidence interval for this difference.
+
+```{r}
+t.test(y ~ x, data=d)
+```
+
+Fit a probit CPM that assumes parallelism for $X=0,1$.  Use it to estimate the two means, and use the $\delta$ method to compute 0.95 confidence limits for each mean and for their difference.  Estimates of means from CPMs are sums of all the discrete levels of $Y$ weighted by the probability of being at that $Y$ level.
+
+```{r}
+dd <- datadist(d); options(datadist='dd')
+f <- orm(y ~ x, family='probit', data=d)
+f
+Predict(f, fun='mean')
+. <- function(...) list(...)
+contrast(f, .(x=0), .(x=1), fun='mean')
+```
+
+The individual means and their difference and confidence interval are OK for this non-well-fitting equal-SD-assuming model.  It will not be accurate for estimating entire CDFs for each $X$ and probably not for estimating the medians.  Next fit a model that is fully compatible with the data generating mechanism by adding a linear y-dependent effect of $X$.
+
+```{r}
+f <- orm(y ~ x, ~ x, I, family='probit', data=d)
+f
+Predict(f, fun='mean')
+contrast(f, .(x=0), .(x=1), fun='mean')
+```
+
+The estimates $\hat{\beta}$ and $\hat{\tau}$ are not very accurate.  The model is trying to be too complex by having a $\tau$ parameter interact with many intercepts.  This also leads to a failure of $P(Y \ge y | X)$ to be decreasing in $y$ for at least one value of $X$.  The `orm` function in version 8.3-1 can produce a report detailing how often this happens, and for which values of $y$ and $Z$, the subset of $X$ allowed to generate $y$-dependent effects.
+
+```{r}
+f <- orm(y ~ x, ~ x, I, family='probit', data=d, checkorder=1)
+```
+
+There are 32 out-of-order pairs of $y$ and $Z$ (here $Z=X$).  Binning to $m=2$ results in 8 pairs out of order, and $m=3$ results in 2 pairs.  The minimum amount of binning that results in no out-of-order $y, Z$ combinations is $m=4$:
+
+```{r}
+f <- orm(cutGn(y, m=4) ~ x, ~ x, I, family='probit', data=d, checkorder=1)
+f
+```
+
+See how $\hat{\beta}$ and $\hat{\tau}$ vary with $m=1, \dots, 10$.
+
+```{r}
+fit <- function(m) {
+  yy <- if(m == 0) y else cutGn(y, m=m)
+  f <- orm(yy ~ x, ~ x, I, family='probit', data=d)
+  co <- coef(f)
+  list(β=co['x'], τ=co['x * g'], Iobs=Iobs(yy, x))
+}
+w <- data.table(m=0:10)
+u <- w[, fit(m), by=m]
+u
+u[which.min(abs(`β` - true_beta) + 2 * abs(`τ` - true_tau))]
+```
+
+Binning to guarantee in-order cumulative probability estimates ($m=4$) resulted in reasonable parameter estimates, and binning to $m=5$ resulted in parameter estimates closest to true values, with $m=10$ not far behind.  Let's base the final analysis on $m=10$.
+
+```{r}
+#| label: fig-binex1
+#| fig-width: 4.5
+#| fig-height: 2.8
+#| fig-cap: "Raw vs. binned values of y with minimum bin size of $m=10$"
+d[, yb := cutGn(y, m=10)]
+ndistinct <- function(x) length(unique(x))
+d[, .(y= ndistinct(y), yb=ndistinct(yb))]
+plt(yb ~ y, data=d, cex=.5, ylab='Binned y')
+```
+
+This amount to binning produced an excellent $I_\text{obs}$.  Re-fit the model on the binned $Y$.
+
+```{r}
+f <- orm(yb ~ x, ~ x, I, family='probit', data=d)
+f
+Predict(f, fun='mean')
+contrast(f, .(x=0), .(x=1), fun='mean')
+```
+
+The outer bins are wide, possibly losing information needed to well-estimate the mean of $Y$.  But the fact that by default the `Hmisc` `cutGn` function codes each bin with the mean of the points comprising it recovers much of the information to assist in estimating the mean of $Y$ given $X$ (sums of bin means times probability of being in the bin given $X$).
+
+```{r}
+latex(f)   # show the fit in math form
+```
+
+Note that $\hat{\beta}$ is close to the true value (`r true_beta`) and $\hat{\tau}$ is close to the true value (`r true_tau`).  Means and confidence limits are similar to what the Welch $t$-test provided.
+
+The CPM automatically gives us a two degree of freedom test of $H_{0}:\mu_{0}=\mu_{1}, \sigma_{0}=\sigma_{1}$ with strong evidence (LR $\chi^{2}_{2} = 22.6$) that the distribution of $Y$ for $X=0$ differs from the distribution for $X=1$.
+
+Though the CPM makes a parametric assumption about how the scale of $Y$ shifts when moving from $X=0$ to $X=1$, the model does not assume a normal distribution so is more robust than a purely parametric procedure.
+
+# Accelerated Failure Time Model With Crossing Survival Curves {#sec-ex2}
+
+Simulate two samples of size $n=300$ from log-normal failure time distributions having means on the log scale of 0 and -0.5, and having SDs on the log scale of 1 and 2.  Censoring times are uniformly distributed between 3 and 4 years.  Failure times are measured in tenths of a year.
+
+```{r}
+#| label: fig-surv
+#| fig-cap: "Kaplan-Meier survival estimates stratified by treatment"
+require(rms)
+n <- 300
+trt <- c(rep('A', n), rep('B', n))
+dd <- datadist(trt); options(datadist='dd')
+set.seed(1)
+dt  <- pmax(0.01, round(exp(c(rnorm(n, 0, 1), rnorm(n, -0.5, 2))), 1))
+ct  <- runif(n * 2, 3, 4)
+units(dt) <- 'year'
+S   <- Surv(pmin(dt, ct), dt < ct)
+km  <- npsurv(S ~ trt)
+print(km, rmean=3.75)
+ggplot(km)
+```
+
+The mean survival time is the area under the survival curve from $t=0$ to $t=\infty$.
+The longest event time is censored at 3.999 so we can't compute this area, and instead computed the area over $[0, 3.75]$ which is the mean restricted (to 3.75 years) survival time (RMST).
+
+The difference in variances causes a strong crossing of the Kaplan-Meier survival curve estimates above.   Fit a probit CPM that matches the data generating process except for ignoring the unequal variances.
+
+```{r}
+#| label: fig-survbad
+#| fig-cap: "Probit ordinal model estimates of survival curves ignoring differences in variances of log survival time"
+Y <- Ocens(pmin(dt, ct), ifelse(dt < ct, dt, Inf))
+f <- orm(Y ~ trt, family='probit', x=TRUE, y=TRUE)
+survplot(f, trt)
+```
+
+Now allow for a time-dependent effect of treatment through a treatment $\times \log(t)$ interaction.
+
+```{r}
+#| label: survecpm
+#| fig-cap: "Probit ordinal model estimates of survival curves including a $\\log(t)$-dependent effect"
+yt <- function(y, bar) log(y) - bar
+lbar <- mean(log(dt[dt < ct]))
+formals(yt)$bar <- lbar
+g <- orm(Y ~ trt, ~ trt, ytrans=yt, family='probit',
+         x=TRUE, y=TRUE, checkorder=1)
+Olinks(g)
+AIC(f); AIC(g)
+survplot(g, trt)
+```
+
+The fit is much more realistic, with 3 observed combinations of `trt` and time giving impossible survival probability estimates.  Oddly, the logit link has a very slightly better fit (deviance is smaller by 0.6).  It is almost always hard to tell the logit and probit links apart.  We often prefer logit because of easier interpretation of regression coefficients.
+
+Fit a more flexible time-dependency for treatment that has 2 parameters instead of 1.  The yde is a two parameter quadratic (in $\log(t)$) function.
+
+```{r}
+#| label: fig-survecpm2
+#| fig-cap: "Probit CPM survival curve estimates with 2-column yde function $g$"
+yt <- function(y, bar) cbind(lin = log(y) - bar,
+                             quad=(log(y) - bar)^2)
+formals(yt)$bar <- lbar
+h <- orm(Y ~ trt, ~ trt, ytrans=yt, family='probit', checkorder=1)
+AIC(g); AIC(h)
+survplot(h, trt)
+```
+
+By AIC, the one-parameter yde model is better.
+
+Next estimate RMST and median survival times, with confidence intervals computed using the $\delta$ method.
+
+```{r}
+Predict(g, fun='mean', tmax=3.75)
+contrast(g, list(trt='A'), list(trt='B'), fun='mean', tmax=3.75)
+Predict(g, fun='quantile', quantile=0.5)
+```
+
+The RMST's are virtually the same as from Kaplan-Meier estimates, and the estimated medians are close.
+The medians are more different than the means (areas under the survival curves).  Finally, get between-treatment contrasts for normal inverse survival probabilities as a function of time, and test for whether the two survival curves are different at any time (a 2 d.f. test).
+
+```{r}
+#| label: fig-survcontrast
+#| fig-cap: "Estimated treatment A-B differences in probit survival probabilities, with 0.95 confidence bands, from the probit CPM with one yde"
+times <- g$yunique[-1]
+k <- contrast(g, list(trt='A'), list(trt='B'), ycut=times)
+k <- k[.q(Contrast, Lower, Upper)]
+ptheme()
+plt(Contrast ~ times, ymin=Lower, ymax=Upper,
+    type='ribbon', xlab='Year', ylab='A - B', data=k)
+plt_add(type=type_hline(h=0), col='grey90')
+
+# Test whether the above curve is flat at zero effect
+anova(g, test='LR')  # matches overall model L.R. chi-square
+
+# Show math form of the fitted model
+latex(g)
+```
+
+Unlike the Cox proportional hazard model's partial likelihood approach, adding time-dependent effects in a CPM survival model does not add much computational burden.
+
+# Future Research
+
+It would be worth studying the value of using constrained maximum likelihood estimation to force non-decreasing $P(Y \ge y | X, Z)$ as $y\uparrow$.  Preliminary simulations show that this doesn't fix enough of the anti-conservative nature of the LR $\chi^2$ test with continuous $Y$ and yde to be worth it.
+
+When $Y$ is known to be continuous and free of floor and ceiling effects, a _transformation model_ (@hot18mos) is a good analytical choice, [See [this](https://cran.r-project.org/web/packages/tram)for implementation of various transformation models.]{.aside}
+and this does not involve estimating many intercepts.  The behaviour of transformation models may be better with yde without requiring binning.  Development of a bridge between CPMs and transformation models may be worthwhile. For example, the smooth low-dimensional transformation (capturing what the intercepts do) could be favored for small $n$ while individual intercepts are allowed to dominate as $n\uparrow$.   This is best done in a Bayesian framework.
+
+# Summary
+
+CPMs are highly flexible, being able to adapt to a wide variety of data generating mechanisms.  Extending them by adding y-dependent effects with sensible constraints adds additional flexibility, as long as one recognizes that our ability to ignore sparsity of levels of $Y$ in a regular non-yde CPM does not carry over to yde-extended CPMs.  CPMs with y-dependent effects cannot properly estimate parameters or provide valid tests of association when $Y$ is truly continuous (no ties).  With a small amount of binning, extended CPMs are reliable and flexible tools for modeling a huge variety of data generating mechanisms.
+
+# Computing Environment
+
+```{r}
+grateful::cite_packages(pkgs = 'Session', output = 'paragraph', out.dir = '.',
+  cite.tidyverse = FALSE, omit = c('grateful', 'knitr', 'ggplot2'))
+```
+
+The code was run on `r sessionInfo()$running`.

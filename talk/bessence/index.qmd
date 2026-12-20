@@ -1,0 +1,13 @@
+---
+author:
+  - name: Frank Harrell
+    url: https://hbiostat.org
+date: 2026-12-08
+title: "The Essence of Bayesian Statistics"
+description: "This talk covers the main features of the Bayesian paradigm in the clinical trial context, and how very different it is from the frequentist paradigm."
+categories: ["2026", bayes, design, drug-development, drug-evaluation, inference, multiplicity, p-value, posterior, RCT, sample-size, sequential]
+---
+
+* Events
+  - 23$^{\text{rd}}$ Global CardioVascular Clinical Trialists Forum, Washington DC, 2026-12-08
+* [Slides](https://hbiostat.org/talks/bessence.html) and [Powerpoint](https://hbiostat.org/talks/bessence.pptx)
