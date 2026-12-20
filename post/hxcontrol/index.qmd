@@ -38,7 +38,7 @@ Let's see how this plays out with several choices of `sigma`.  First let's get a
 
 ```{r}
 require(cmdstanr)
-cstanSet()
+cstanSet(cmdstan)
 require(ggplot2)
 stancode <- '
 data {

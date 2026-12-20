@@ -368,8 +368,7 @@ y  <- c(y0, y1)
 table(x, y)
 # Create a contrast so that we can put a prior on the PO effect of x
 g <- function(y) y == 2
-options(rmsb.backend='cmdstan', mc.cores=4)
-cmdstanr::set_cmdstan_path(cmdstan.loc)
+cstanSet(cmdstan)
 f <- blrm(y ~ x, ~x, cppo=g, method='opt')
 coef(f)
 # Also check estimates when a small prior SD is put on tau

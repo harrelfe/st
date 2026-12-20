@@ -120,7 +120,7 @@ The only way that ORs for treatment can vary in a logistic model is for there to
 ```{r sat, results='asis'}
 g <- lrm(day30 ~ tx * (age + Killip + pmin(sysbp, 120) +
          lsp(pulse, 50) + pmi + miloc), data=gusto,
-         eps=0.005, maxit=60)
+         eps=0.005, maxit=60, minstepsize=1e-6)
 print(g, coefs=FALSE)
 ```
 
@@ -183,7 +183,7 @@ p <- pentrace(h,
               maxit=30)
 p
 h <- update(g, penalty=list(simple=0, interaction=30000),
-            maxit=30, eps=0.005)
+            maxit=NULL, eps=0.005)
 effective.df(h)
 ```
 

@@ -82,6 +82,7 @@ The DOI, the slug and the URL do not change, so there is nothing to do with `doi
 | `set-doi-guid.R` | Post-render feed fixer (2.5). |
 | `check-live.sh` | Post-deploy verification (step 11). |
 | `doi-backup` | Backs up `dois.tsv` to `~/i/Backups`. |
+| `adopt-doi.R` | `Rscript adopt-doi.R <slug> <doi> [--write]`: adds a slug that already has a DOI (for example one Rogue Scholar created) to `dois.tsv`. Use it instead of `make-dois.R` for such a slug (section 7). |
 | `add-orcid.R`, `add-default-author.R` | One-time scripts, already used. ORCID was added to the 72 posts Frank wrote or co-wrote. |
 
 ### 2.3 What `sync-doi-metadata.R` does
@@ -104,6 +105,7 @@ The filter (`filters: - at: pre-quarto, path: cite-box.lua` in `_quarto.yml`) ru
 ### 2.5 What `set-doi-guid.R` does to `_site/index.xml`
 
 1. Drops every item whose link is not under `/post/` (talks).
+   Also drops items for posts with `draft: true`, and, on a single-file render, items for posts that have no DOI yet (the "draft guard", section 7). Drafts are otherwise in the feed, and Rogue Scholar registers anything it finds there.
 2. Removes the cite box from each item. It is useful on the web page, but Rogue Scholar builds each abstract from the start of the item text, so the box would become the start of every abstract.
 3. Inserts each post's front-matter `description:` as the first paragraph of its item (`<p class="abstract-feed">`). Quarto's full-text feed carries only the rendered body, not the description.
 4. Replaces each `<guid>` (the post URL) with `https://doi.org/<doi>`. This DOI URL is what Rogue Scholar uses as the post's permanent identifier.
@@ -149,3 +151,94 @@ A full render stops with exit 1 if any post has no DOI. The script is idempotent
 - Re-add the ecdf DOI in Zotero after the refresh and check the abstract and authors.
 - Fix the `ormll` post before editing it.
 - Consider moving the repository out of iCloud Drive; clean up the "... 2" duplicates.
+
+---
+
+## 7. Steps to Take When a Draft Post is Prematurely Given a DOI by Rogue Scholar
+
+**What happens.** Quarto puts draft posts in the RSS feed. If a draft is in the feed that Rogue Scholar reads, and it has no DOI in `dois.tsv`, Rogue Scholar registers it and creates its own DOI. You hear about it from an email (ORCID, for example) saying a DOI was created for a post you have not published. This happened with `ecpm` (DOI `10.59350/x5a0t-dh905`) in December 2026, after a single-file render (`quarto render index.qmd` in the post folder) deployed the draft.
+
+In the commands below, replace `<slug>` with the post's folder name and `<doi>` with the new DOI, written without `https://doi.org/`, for example `10.59350/x5a0t-dh905`. Run everything from the blog root, `~/i/R/blog/q`.
+
+**The simplest way to handle it** is to keep the DOI and finish the post soon (a few days). The DOI cannot be deleted anyway, and one email to Martin is easier than asking him to remove the record and then add it back. If you decide the post must not be public, see Step 8.
+
+### Step 1: Confirm what happened
+
+```
+grep -c '^<slug>' dois.tsv
+curl -s https://www.fharrell.com/index.xml | grep -c 'post/<slug>/'
+```
+
+The first number should be `0` (the DOI is not one of yours). The second should be above `0` (the draft is in the live feed).
+
+### Step 2: Make sure the draft guard is installed (one time only)
+
+```
+grep -c 'is_draft' set-doi-guid.R
+```
+
+If this prints `1` or more, the guard is in `set-doi-guid.R`. If it prints `0`, add the guard block (file `draft-guard-block.R`) to `set-doi-guid.R`, on a new line directly above the comment that begins `# Remove the "How to cite this article" box`. With the guard, drafts and posts without a DOI are removed from the feed on every render.
+
+### Step 3: Take the draft out of the feed (but not off the site)
+
+Render the whole site, not just the post, then check that the draft is no longer in the feed:
+
+```
+quarto render
+grep -c 'post/<slug>/' _site/index.xml
+```
+
+The check should print `0`. This removes only the **feed item**, so Rogue Scholar and feed readers stop seeing the draft. The draft's **page** is still rendered into `_site`, so "deploy as usual" puts it on the site again, and that is what you want: the DOI already points to that page, and removing it would show a 404 to anyone who clicks the DOI. The page is not linked from anywhere on the blog, so only people who know the address will find it. (If the post must not be public at all, see Step 8.)
+
+Now deploy as usual.
+
+### Step 4: Write to Martin (now)
+
+Send this to martin@front-matter.de:
+
+> **Subject:** Draft post harvested by mistake: <doi>
+>
+> Hi Martin, an unfinished draft of mine was in my feed by mistake, and Rogue Scholar registered it: https://doi.org/<doi> (https://www.fharrell.com/post/<slug>/). I have now removed it from the feed. I will finish and publish the post within about <number> days and I want to keep this DOI for it.
+>
+> Please (1) leave the DOI in place, (2) do not promote or circulate the draft record in the meantime, and (3) when I tell you the post is final, re-harvest it and replace the archived copy, title, abstract and authors.
+>
+> One question: when I publish, the feed item will have the DOI URL as its guid (as for my other posts), while you first harvested it with the post URL as the guid. Will it attach to the existing record, or does it need your help to avoid a duplicate? Thanks, Frank
+
+### Step 5: Wait, and do not make another DOI
+
+While you finish the post, do not run `make-dois.R` for this slug. It would create a second DOI for the same post. Keep `draft: true` until the post is ready.
+
+### Step 6: When the post is finished and ready to publish
+
+1. Change `draft: true` to `draft: false` in `post/<slug>/index.qmd`.
+2. Add the existing DOI to the master list. First a dry run, then for real:
+   ```
+   Rscript adopt-doi.R <slug> <doi>
+   Rscript adopt-doi.R <slug> <doi> --write
+   ```
+3. Put the DOI into the post's own metadata file:
+   ```
+   Rscript sync-doi-metadata.R
+   Rscript sync-doi-metadata.R --write
+   ```
+4. Render the whole site: `quarto render`. Check that the summary line from `set-doi-guid.R` ends without errors, and that the feed now carries the DOI as the guid: `grep -c '<guid>https://doi.org/<doi>' _site/index.xml` should print `1`.
+5. Back up the list of DOIs: `./doi-backup`
+6. Commit and push: `git add dois.tsv post/<slug> && git commit -m "add DOI for <slug>" && gpush`
+7. Deploy as usual, then check the live site: `zsh check-live.sh`. It should end with `ALL OK`.
+
+### Step 7: Write to Martin again (after it is published)
+
+> **Subject:** <slug> is now final: please re-archive
+>
+> Hi Martin, https://www.fharrell.com/post/<slug>/ is now final and published, and the feed item has https://doi.org/<doi> as its guid. Please re-harvest it, replace the archived copy, and refresh the title, abstract and authors in the record for this DOI (and make sure no duplicate record was created). Thanks, Frank
+
+Afterwards, open https://doi.org/<doi> and check that it shows the final text.
+
+### Step 8: If the post must not be public after all
+
+Do Steps 1 to 3 (guard, render, deploy), and also remove the post's page from the deployed site. Then write to Martin: say that the post was harvested by mistake and is not to be published, give the DOI and the address, and ask him to withdraw the record and the archived copy. The DOI itself cannot be deleted. Never reuse that DOI for another post. Keep the slug as a draft and, if you later publish under it, use Step 6 with this same DOI.
+
+### Notes
+
+- **ORCID.** The DOI also appears on your ORCID record, because Rogue Scholar or Crossref reports it there. You can remove the work from ORCID, but it may come back while the DOI exists. It will point to the final article once the post is published.
+- **Previewing drafts.** After the draft guard is installed, you can render a draft (the single file or the whole site) and view it in `_site`; it will not enter the feed. Before any deploy, `grep -c 'post/<slug>/' _site/index.xml` should print `0` for a draft.
