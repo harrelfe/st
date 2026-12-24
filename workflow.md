@@ -221,7 +221,7 @@ While you finish the post, do not run `make-dois.R` for this slug. It would crea
    Rscript sync-doi-metadata.R
    Rscript sync-doi-metadata.R --write
    ```
-4. Render the whole site: `quarto render`. Check that the summary line from `set-doi-guid.R` ends without errors, and that the feed now carries the DOI as the guid: `grep -c '<guid>https://doi.org/<doi>' _site/index.xml` should print `1`.
+4. Render the whole site: `quarto render`. Check that the summary line from `set-doi-guid.R` ends without errors, and that the feed now carries the DOI as the guid: `grep -c '<guid>https://doi.org/<doi>' _site/index.xml` should print `1`. (<guid> is literal)
 5. Back up the list of DOIs: `./doi-backup`
 6. Commit and push: `git add dois.tsv post/<slug> && git commit -m "add DOI for <slug>" && gpush`
 7. Deploy as usual, then check the live site: `zsh check-live.sh`. It should end with `ALL OK`.

@@ -91,7 +91,7 @@ The $y$-dependency function $g$ can run all the way from virtually nonparametric
 * When using a log-log link, $Y$ represents possibly censored survival times, and $g(y) = \log(y)$ the model is equivalent to a Cox proportional hazards model allowing for non-proportional hazards (time-varying effects) of select covariates.
 * $g$ is a combination of smooth and discontinuous functions that allows for a systematic departure from parallelism then an abrupt special effect of $Z$ at the highest value of $Y$, e.g., a two-column matrix function $g(y) = [y, y=20]$ where $y=20$ denotes a 0/1 indicator.
 
-For the logit link, the extended CPM is the partial proportional odds model (@pet90par), constrained or unconstrained depending on whether $g$ creates fewer than $k-2$ columns, where $k$ is the number of distinct $Y$ in the data.  To get `orm` or `borm` functions to create a saturated $g$ function for you, specify `ytrans='all'`, which is allowed for $k \le 50$.  This generates a $k-2$-column $Y$ transformation defined by a subset of an identify matrix (e.g., unconstrained partial PO model).
+For the logit link, the extended CPM is the partial proportional odds model (@pet90par), constrained or unconstrained depending on whether $g$ creates fewer than $k-2$ columns, where $k$ is the number of distinct $Y$ in the data.  To get `orm` or `borm` functions to create a saturated $g$ function for you, specify `ytrans='all'`, which is allowed for $k \le 50$.  This generates a $k-2$-column $Y$ transformation defined by a subset of an identity matrix (e.g., unconstrained partial PO model).
 
 In a no-covariate model, maximum likelihood estimates (MLE) of $\alpha_{y}$ are the link-transformed complements of the empirical cumulative distribution function, so they are forced to be in descending order.  [When there is right-censoring, the $\hat{\alpha}_{y}$ are link-transformed Kaplan-Meier estimates after shifting by one time point.]{.aside}
 In a model with predictors but no-yde, MLEs of $\alpha_{y}$ are also forced to be in descending order, so all estimates of $P(Y \ge y | X)$ are non-increasing as $y$ increases.  With yde, when computing MLEs of $\alpha, \beta, \tau$, we would like $P(Y \ge y | X,Z)$ to be non-increasing as $y\uparrow$ but can't guarantee it unless for every $Z$, $\hat{\alpha}_{y} + Z\hat{\tau}g(y)$ are in order as $y\uparrow$.   These are more likely to be in order when there are ties in $Y$ so that the spacings between $\hat{\alpha}_{y}$ are wider.  See @sec-ex1 for more on this point.
@@ -242,7 +242,7 @@ $$
 
 Note that when $\sigma_{0}=\sigma_{1}$ so that $\tau=0$, $\beta$ is the standardized difference in means, and the common standard deviation is minus one divided by the slope of $\hat{\alpha}$ on $y$.
 
-@kul26alt discusses stochastic ordering in the context of the two-sample problem under normality with unequal variances, and show the relevance of the difference in standardized means (difference in $z$ scores) when trying to determine whether the cumulative distribution function for one group is always above the CDF of the other group (stochastic dominance).  They describe in their Section 7 why the following quantity is important to stochastic dominance when $\sigma_{0} \neq \sigma_{1}$.[With equal variances only $\mu_{1}-\mu{2}$ matters, and when this is nonzero one group always dominates the other's distribution.]{.aside}
+@kul26alt discusses stochastic ordering in the context of the two-sample problem under normality with unequal variances, and show the relevance of the difference in standardized means (difference in $z$ scores) when trying to determine whether the cumulative distribution function for one group is always above the CDF of the other group (stochastic dominance).  They describe in their Section 7 why the following quantity is important to stochastic dominance when $\sigma_{0} \neq \sigma_{1}$.[With equal variances only $\mu_{1}-\mu{0}$ matters, and when this is nonzero one group always dominates the other's distribution.]{.aside}
 
 $$
   A = \left(\frac{\mu_1}{\sigma_1}-\frac{\mu_0}{\sigma_0}\right) \left(\frac{1}{\sigma_{1}} - \frac{1}{\sigma_{0}}\right)^{-1} = \frac{\beta}{- \tau}
@@ -329,7 +329,7 @@ r[, g(beta, tau, lr, yde, iobs), by=.(yde,m)]
 
 For the no-yde case, type I assertion probability $\alpha$ is estimated to be 0.055 (proportion of calculated LR above the 0.95 quantile of the $\chi^{2}$ distribution), very close to the target 0.05.  For the yde case, i.e., allowing for unequal variances for $X=0,1$, the mean LR $\chi^2$ is closest to 2.0 at a bin size of $m=10$ with a mean LR value of 2.107.  Simulated $\alpha=0.057$, not far from the target 0.05.
 
-Check the entire LR $\chi^2$ distributions.  The probability integral transformation, i.e., computing the theoretical $\chi^{1}_{1}$ or $\chi^{2}_{2}$ cumulative distribution function evaluated at the observed LRs, should have an empirical cumulative distribution function (ECDF) near the line of identity, which would indicate a true uniform $U(0,1)$ distribution.
+Check the entire LR $\chi^2$ distributions.  The probability integral transformation, i.e., computing the theoretical $\chi^{2}_{1}$ or $\chi^{2}_{2}$ cumulative distribution function evaluated at the observed LRs, should have an empirical cumulative distribution function (ECDF) near the line of identity, which would indicate a true uniform $U(0,1)$ distribution.
 
 ```{r cdfbym}
 #| fig-height: 4
@@ -394,7 +394,7 @@ w[, .(MeanLR = mean(lr)), by=m]
 plt(lr ~ iobs, type=lowess_sm, data=w, xlab=lio, ylab='LR')
 ```
 
-To achieve a mean LR $\chi^2$ of nearly 2.0 required $m=9$ or $I_\text{obs} > 0.98$.  It requires $m > 6$ to have mean $I_\text{obs} > 0.98$.  $I_\text{obs}$ is more predictive of LR than $m$ based on Spearman $\rho$ ($\rho=-0.113$ vs. $-0.161$).[Note that these conclusions depend on the true $\mu$ and $\sigma$ used in the simulation.]{.aside}
+To achieve a mean LR $\chi^2$ of nearly 2.0 required $m=9$ or $I_\text{obs} > 0.98$.  It requires $m > 6$ to have mean $I_\text{obs} > 0.98$.  $I_\text{obs}$ is more predictive of LR than $m$ based on Spearman $\rho$ ($|\rho|=0.161$ vs. $0.113$).[Note that these conclusions depend on the true $\mu$ and $\sigma$ used in the simulation.]{.aside} Based on other simulations, $m$ is a better design-based guide to yde problems than $I_\text{obs}$.  Do an after-fit check by getting counts of out-of-order cumulative probability estimates.
 
 As will be studied below, having too much separation on $Y$ between groups makes it hard to identify whether a shift in the mean or a shift in the variance is at play, when using ordinal models.
 
@@ -732,7 +732,7 @@ u
 u[which.min(abs(`β` - true_beta) + 2 * abs(`τ` - true_tau))]
 ```
 
-Binning to guarantee in-order cumulative probability estimates ($m=4$) resulted in reasonable parameter estimates, and binning to $m=5$ resulted in parameter estimates closest to true values, with $m=10$ not far behind.  Let's base the final analysis on $m=10$.
+Binning to guarantee in-order cumulative probability estimates ($m=4$) resulted in reasonable parameter estimates, and binning to $m=5$ resulted in parameter estimates closest to true values, with $m=10$ not far behind.  Other simulations point to zero out-of-order combinations not being sufficient for getting unbiased parameter estimates and accurate $\chi^2$ approximations to test statistics.  So let's base the final analysis on $m=10$.
 
 ```{r}
 #| label: fig-binex1
@@ -872,7 +872,7 @@ and this does not involve estimating many intercepts.  The behaviour of transfor
 
 # Summary
 
-CPMs are highly flexible, being able to adapt to a wide variety of data generating mechanisms.  Extending them by adding y-dependent effects with sensible constraints adds additional flexibility, as long as one recognizes that our ability to ignore sparsity of levels of $Y$ in a regular non-yde CPM does not carry over to yde-extended CPMs.  CPMs with y-dependent effects cannot properly estimate parameters or provide valid tests of association when $Y$ is truly continuous (no ties).  With a small amount of binning, extended CPMs are reliable and flexible tools for modeling a huge variety of data generating mechanisms.
+CPMs are highly flexible, being able to adapt to a wide variety of data generating mechanisms.  Extending them by adding y-dependent effects with sensible constraints adds additional flexibility, as long as one recognizes that our ability to ignore sparsity of levels of $Y$ in a regular non-yde CPM does not carry over to yde-extended CPMs.  CPMs with y-dependent effects cannot properly estimate parameters or provide valid tests of association when $Y$ is truly continuous (no ties).  With a small amount of binning, extended CPMs are reliable and flexible tools for modeling a huge variety of data generating mechanisms.[For Bayesian examples of CPMs with and without yde, see [this](https://hbiostat.org/R/examples/blrm/borms.html).]{.aside}
 
 # Computing Environment
 
